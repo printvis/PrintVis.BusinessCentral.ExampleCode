@@ -244,16 +244,6 @@ Tabledata 7343 = rmid;
                             Caption = 'Include Template Jobs';
                         }
                     }
-                    field(EntriesCountBeforeCommit; EntriesCountBeforeCommit)
-                    {
-                        ApplicationArea = All;
-                        Caption = 'How many Entries to delete before commit';
-                    }
-                    field(MaxEntriesToDelete; GlobalMaxEntriesToDelete)
-                    {
-                        ApplicationArea = All;
-                        Caption = 'Maximum Entries to delete';
-                    }
                 }
             }
         }
@@ -286,10 +276,6 @@ Tabledata 7343 = rmid;
                 Message(Gtxt003);
             end;
         end;
-        if MaxEntriesToDelete = 0 then
-            Message('Entries were only deleted until a maximum of %1 entries were deleted. Please adjust this number and run the report again to delete more entries.', GlobalMaxEntriesToDelete)
-        else
-            Message('All selected entries were deleted. based on the selected filtering');
     end;
 
     trigger OnPreReport()
@@ -299,7 +285,6 @@ Tabledata 7343 = rmid;
         if not Confirm(Gtxt001, false) then
             exit;
 
-        MaxEntriesToDelete := GlobalMaxEntriesToDelete;
         Window.Open(DialogText);
         Clear(StatusCounter);
 
@@ -550,7 +535,7 @@ Tabledata 7343 = rmid;
         CleanTable(6010413); // Material Archive Entries
         CleanTable(6010056); // Change Log Entry
 
-        Delete_Job_Costing_Journal_Lines();
+        //Delete_Job_Costing_Journal_Lines();
         CleanTable(6010393); // Complaints
 
         SelectLatestVersion();
@@ -605,6 +590,7 @@ Tabledata 7343 = rmid;
         if GtxtUFTableFilter <> '' then
             r6010084.SetFilter(r6010084."Table ID", GtxtUFTableFilter);
 
+        EntriesCountBeforeCommit := 0;
         if r6010084.FindSet() then begin
             GintTotalUF := r6010084.Count();
             GintUFCount := 0;
@@ -616,32 +602,42 @@ Tabledata 7343 = rmid;
                 case r6010084_D."Table ID" of
                     18:
                         if GbooT18 or GbooAllNonPVS then
-                            r6010084_D.Delete();
+                            DeleteUserFieldWithCommit();
                     23:
                         if GbooT23 or GbooAllNonPVS then
-                            r6010084_D.Delete();
+                            DeleteUserFieldWithCommit();
                     27:
                         if GbooT27 or GbooAllNonPVS then
-                            r6010084_D.Delete();
+                            DeleteUserFieldWithCommit();
                     5050:
                         if GbooT5050 or GbooAllNonPVS then
-                            r6010084_D.Delete();
+                            DeleteUserFieldWithCommit();
                     6010312,
                     6010313,
                     6010314:
                         begin
                             if GbooT6010312 and (not GbooT6010312Templates) then begin
                                 if not r6010312.Get(r6010084_D.ID1) then
-                                    r6010084_D.Delete()
+                                    DeleteUserFieldWithCommit()
                                 else
                                     if not r6010313.Get(r6010084_D.ID1, r6010084_D.ID2, r6010084_D.ID3) then
-                                        r6010084_D.Delete();
-                            end;
+                                        DeleteUserFieldWithCommit();
+                            end
+                            else
+                                if GbooT6010312 and GbooT6010312Templates then
+                                    DeleteUserFieldWithCommit();
+
                         end;
                     else
-                        r6010084_D.Delete();
+                        DeleteUserFieldWithCommit();
+
                 end;
             until r6010084.Next() = 0;
+
+            if EntriesCountBeforeCommit > 0 then begin
+                Commit();
+                EntriesCountBeforeCommit := 0;
+            end;
         end;
 
         // Comment Line
@@ -679,7 +675,9 @@ Tabledata 7343 = rmid;
         Window.Update(1, ROUND(StatusCounter / TotalRecNo * 10000, 1));
         Window.Update(2, StrSubstNo(Gtxt002, '51', r51.TableName()));
 
-        r51.DeleteAll();
+        if not R51.IsEmpty() then
+            if not r51.Truncate(true) then
+                r51.DeleteAll();
 
         // Reset No. Series
         if GbooNoSeries then begin
@@ -870,8 +868,6 @@ Tabledata 7343 = rmid;
         WrongLicense: label 'You need to run this process using a Developer License.';
         RetentionPoliciesErr: Label 'You need to remove all Retention Policies before running a report.';
         EntriesCountBeforeCommit: Integer;
-        MaxEntriesToDelete: Integer;
-        GlobalMaxEntriesToDelete: Integer;
 
     procedure ResetNoSeries(PcodSeriesCode: Code[20]; PcodLastUsed: Code[20])
     begin
@@ -888,14 +884,53 @@ Tabledata 7343 = rmid;
     var
         RecRef: RecordRef;
         LocalTableMetadata: Record "Table Metadata";
+        BatchSize: Integer;
+        BatchCounter: Integer;
+        TotalToDelete: Integer;
+        DeletedCount: Integer;
     begin
         if not LocalTableMetadata.Get(TableNo) then
             exit;
 
         RecRef.Open(TableNo);
-        if RecRef.IsEmpty() then
+        if RecRef.IsEmpty() then begin
+            RecRef.Close();
             exit;
-        RecRef.DeleteAll(false);
+        end;
+        if not RecRef.Truncate(true) then begin
+            if RecRef.Count() < 1000 then begin
+                RecRef.findset();
+                RecRef.DeleteAll();
+            end
+            else begin
+                if not Confirm(StrSubstNo('There is %1 record(s) in table %2 or known as %3. Do you want to delete all records?', RecRef.Count(), TableNo, RecRef.Name), false) then begin
+                    RecRef.Close();
+                    exit;
+                end;
+                TotalToDelete := RecRef.Count();
+                DeletedCount := 0;
+
+                Window.Update(2, StrSubstNo(Gtxt002, Format(TableNo), RecRef.Name) + ' (0/' + Format(TotalToDelete) + ')');
+
+                BatchSize := 1000;
+                BatchCounter := 0;
+
+                if RecRef.findset() then
+                    repeat
+                        RecRef.Delete(false);
+                        DeletedCount += 1;
+                        BatchCounter += 1;
+                        Window.Update(2, StrSubstNo(Gtxt002, Format(TableNo), RecRef.Name) + ' (' + Format(DeletedCount) + '/' + Format(TotalToDelete) + ')');
+
+                        if BatchCounter >= BatchSize then begin
+                            Commit();
+                            BatchCounter := 0;
+                        end;
+                    until RecRef.Next() = 0;
+            end;
+            RecRef.Close();
+            Commit();
+        end;
     end;
 
     procedure Delete_Customers()
@@ -913,24 +948,16 @@ Tabledata 7343 = rmid;
           r7004."Unit of Measure Code", r7004."Minimum Quantity");
         if r18.FindSet() then
             repeat
-                if MaxEntriesToDelete = 0 then
-                    exit;
                 r7002.SetRange(r7002."Sales Type", r7002."sales type"::Customer);
                 r7002.SetRange(r7002."Sales Code", r18."No.");
-                r7002.DeleteAll();
+                if not r7002.Truncate(true) then
+                    r7002.DeleteAll(false);
                 r7004.SetRange(r7004."Sales Type", r7004."sales type"::Customer);
                 r7004.SetRange(r7004."Sales Code", r18."No.");
-                r7004.DeleteAll();
-                r18.Delete();
-                if EntriesCountBeforeCommit <= 0 then
-                    continue;
-
-                DeleteCounter += 1;
-                MaxEntriesToDelete -= 1;
-                if EntriesCountBeforeCommit = DeleteCounter then begin
-                    Commit();
-                    DeleteCounter := 0;
-                end;
+                if not r7004.Truncate(true) then
+                    r7004.DeleteAll(false);
+                r18.Delete(false);
+                Commit();
             until r18.Next() = 0;
     end;
 
@@ -949,23 +976,16 @@ Tabledata 7343 = rmid;
           r7014."Unit of Measure Code", r7014."Minimum Quantity");
         if r23.FindSet() then
             repeat
-                if MaxEntriesToDelete = 0 then
-                    exit;
                 r7012.SetRange(r7012."Vendor No.", r23."No.");
-                r7012.DeleteAll();
+                if not r7012.Truncate(true) then
+                    r7012.DeleteAll(false);
                 r7014.SetRange(r7014."Vendor No.", r23."No.");
-                r7014.DeleteAll();
-                r23.Delete();
-                if EntriesCountBeforeCommit <= 0 then
-                    continue;
-
-                DeleteCounter += 1;
-                MaxEntriesToDelete -= 1;
-                if EntriesCountBeforeCommit = DeleteCounter then begin
-                    Commit();
-                    DeleteCounter := 0;
-                end;
+                if not r7014.Truncate(true) then
+                    r7014.DeleteAll(false);
+                r23.Delete(false);
+                Commit();
             until r23.Next() = 0;
+        commit();
     end;
 
     procedure Delete_Items()
@@ -1003,28 +1023,22 @@ Tabledata 7343 = rmid;
             r6010313.SetRange(r6010313."Item No.", r27."No.");
 
             if (r6010322.IsEmpty()) and (r6010316.IsEmpty()) and (r6010313.IsEmpty()) then begin
-                if MaxEntriesToDelete = 0 then
-                    exit;
                 r7002.SetRange(r7002."Item No.", r27."No.");
-                r7002.DeleteAll();
+                if not r7002.Truncate(true) then
+                    r7002.DeleteAll(false);
                 r7004.SetRange(r7004.Type, r7004.Type::Item);
                 r7004.SetRange(r7004.Code, r27."No.");
                 r7012.SetRange(r7012."Item No.", r27."No.");
-                r7012.DeleteAll();
+                if not r7012.Truncate(true) then
+                    r7012.DeleteAll(false);
                 r7014.SetRange(r7014."Item No.", r27."No.");
-                r7014.DeleteAll();
+                if not r7014.Truncate(true) then
+                    r7014.DeleteAll(false);
                 r5404.SetRange(r5404."Item No.", r27."No.");
-                r5404.DeleteAll();
+                if not r5404.Truncate(true) then
+                    r5404.DeleteAll(false);
                 r27.Delete();
-                if EntriesCountBeforeCommit <= 0 then
-                    continue;
-
-                DeleteCounter += 1;
-                MaxEntriesToDelete -= 1;
-                if EntriesCountBeforeCommit = DeleteCounter then begin
-                    Commit();
-                    DeleteCounter := 0;
-                end;
+                Commit();
             end;
         until r27.Next() = 0;
     end;
@@ -1050,77 +1064,81 @@ Tabledata 7343 = rmid;
 
                 // 001
                 if not isTemplateCase(r6010312.ID) then begin
-                    if MaxEntriesToDelete = 0 then
-                        exit;
                     // r6010313.SETRANGE(ID,r6010312.ID);
                     // r6010313.SETRANGE(Template,TRUE);
                     // IF NOT r6010313.FindSet() THEN BEGIN
                     // 001
                     SingleInstance.Set_Override_TableTrigger_Check(true);
                     r6010310.SetRange(r6010310.ID, r6010312.ID);
-                    r6010310.DeleteAll();
+                    if not r6010310.Truncate(true) then
+                        r6010310.DeleteAll(false);
 
                     SingleInstance.Set_Override_TableTrigger_Check(true);
                     r6010311.SetRange(r6010311.ID, r6010312.ID);
-                    r6010311.DeleteAll();
+                    if not r6010311.Truncate(true) then
+                        r6010311.DeleteAll(false);
 
                     SingleInstance.Set_Override_TableTrigger_Check(true);
+                    r6010313.SetRange(r6010313.ID, r6010312.ID);
                     r6010313.SetRange(r6010313.Template);
-                    r6010313.DeleteAll();
+                    r6010313.DeleteAll(false);
 
                     SingleInstance.Set_Override_TableTrigger_Check(true);
                     r6010316.SetRange(r6010316.ID, r6010312.ID);
-                    r6010316.DeleteAll();
+                    if not r6010316.Truncate(true) then
+                        r6010316.DeleteAll(false);
 
                     SingleInstance.Set_Override_TableTrigger_Check(true);
                     r6010322.SetRange(r6010322.ID, r6010312.ID);
-                    r6010322.DeleteAll();
+                    if not r6010322.Truncate(true) then
+                        r6010322.DeleteAll(false);
 
                     SingleInstance.Set_Override_TableTrigger_Check(true);
                     r6010321.SetRange(r6010321.ID, r6010312.ID);
-                    r6010321.DeleteAll();
+                    if not r6010321.Truncate(true) then
+                        r6010321.DeleteAll(false);
 
                     SingleInstance.Set_Override_TableTrigger_Check(true);
                     r6010323.SetCurrentkey(r6010323.ID);
                     r6010323.SetRange(r6010323.ID, r6010312.ID);
-                    r6010323.DeleteAll();
+                    if not r6010323.Truncate(true) then
+                        r6010323.DeleteAll(false);
 
                     SingleInstance.Set_Override_TableTrigger_Check(true);
                     r6010318.SetCurrentkey(r6010318.ID);
                     r6010318.SetRange(r6010318.ID, r6010312.ID);
-                    r6010318.DeleteAll();
+                    if not r6010318.Truncate(true) then
+                        r6010318.DeleteAll(false);
 
                     SingleInstance.Set_Override_TableTrigger_Check(true);
                     r6010315.SetRange(r6010315.ID, r6010312.ID);
-                    r6010315.DeleteAll();
+                    if not r6010315.Truncate(true) then
+                        r6010315.DeleteAll(false);
 
                     SingleInstance.Set_Override_TableTrigger_Check(true);
                     r6010319.SetCurrentkey(r6010319.ID);
                     r6010319.SetRange(r6010319.ID, r6010312.ID);
-                    r6010319.DeleteAll();
+                    if not r6010319.Truncate(true) then
+                        r6010319.DeleteAll(false);
 
                     SingleInstance.Set_Override_TableTrigger_Check(true);
                     r6010320.SetCurrentkey(r6010320."Pointer Type", r6010320.ID);
                     r6010320.SetRange(r6010320.ID, r6010312.ID);
-                    r6010320.DeleteAll();
+                    if not r6010320.Truncate(true) then
+                        r6010320.DeleteAll(false);
 
                     SingleInstance.Set_Override_TableTrigger_Check(true);
                     r6010350.SetRange(r6010350.ID, r6010312.ID);
-                    r6010350.DeleteAll();
+                    if not r6010350.Truncate(true) then
+                        r6010350.DeleteAll(false);
 
                     SingleInstance.Set_Override_TableTrigger_Check(true);
                     r6010317.SetRange(r6010317.ID, r6010312.ID);
-                    r6010317.DeleteAll();
-                    r6010312.Delete();
-                    if EntriesCountBeforeCommit <= 0 then
-                        continue;
+                    if not r6010317.Truncate(true) then
+                        r6010317.DeleteAll(false);
 
-                    DeleteCounter += 1;
-                    MaxEntriesToDelete -= 1;
-                    if EntriesCountBeforeCommit = DeleteCounter then begin
-                        Commit();
-                        DeleteCounter := 0;
-                    end;
+                    r6010312.Delete(false);
+                    Commit();
                 end;
             until r6010312.Next() = 0;
         end;
@@ -1153,14 +1171,30 @@ Tabledata 7343 = rmid;
     end;
 
     procedure Delete_Job_Costing_Journal_Lines()
+    var
+        BatchCounter: Integer;
     begin
         r6010384.Reset();
         r6010384.SetRange(r6010384.Template, false);
-        if r6010384.FindFirst() then begin
+        if r6010384.FindSet() then begin
             repeat
                 r6010385.Reset();
                 r6010385.SetRange(r6010385.Journal, r6010384.Code);
-                r6010385.DeleteAll();
+                BatchCounter := 0;
+                if not r6010385.Truncate(true) then
+                    if r6010385.findset() then
+                        repeat
+                            r6010385.Delete(false);
+                            BatchCounter += 1;
+
+                            if BatchCounter >= 1000 then begin
+                                Commit();
+                                BatchCounter := 0;
+                            end;
+                        until r6010385.Next() = 0;
+
+                if BatchCounter > 0 then
+                    Commit();
             until r6010384.Next() = 0;
         end;
     end;
@@ -1184,6 +1218,16 @@ Tabledata 7343 = rmid;
         r27.SetRange(r27."PVS Template ID", in_ID);
         if r27.FindFirst() then
             exit(true);
+    end;
+
+    local procedure DeleteUserFieldWithCommit()
+    begin
+        r6010084_D.Delete();
+        EntriesCountBeforeCommit += 1;
+        if EntriesCountBeforeCommit >= 1000 then begin
+            Commit();
+            EntriesCountBeforeCommit := 0;
+        end;
     end;
 }
 

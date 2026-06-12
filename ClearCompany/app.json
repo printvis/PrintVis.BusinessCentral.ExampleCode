@@ -2,7 +2,7 @@
   "id": "2181e8be-828b-4cb4-b1a9-345b096c134b",
   "name": "PTECleanCompanyForGPI",
   "publisher": "PrintVis Dev",
-  "version": "1.0.0.6",
+  "version": "1.0.0.7",
   "brief": "",
   "description": "",
   "privacyStatement": "",
@@ -22,7 +22,7 @@
   "idRanges": [
     {
       "from": 50100,
-      "to": 50149
+      "to": 70149
     }
   ],
   "resourceExposurePolicy": {

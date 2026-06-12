@@ -2,7 +2,7 @@
 // Make sure all BC tables are cleared, more tables could be added for each release.
 // remove the error codeline in the OnInit trigger Error('Remove this code line before using the report');
 
-Report 74999 "PTE Clear Company"
+Report 50100 "PTE Clear Company"
 {
     Caption = 'PrintVis Clear Company Pre Go-Live';
     ProcessingOnly = true;
@@ -244,6 +244,16 @@ Tabledata 7343 = rmid;
                             Caption = 'Include Template Jobs';
                         }
                     }
+                    field(EntriesCountBeforeCommit; EntriesCountBeforeCommit)
+                    {
+                        ApplicationArea = All;
+                        Caption = 'How many Entries to delete before commit';
+                    }
+                    field(MaxEntriesToDelete; GlobalMaxEntriesToDelete)
+                    {
+                        ApplicationArea = All;
+                        Caption = 'Maximum Entries to delete';
+                    }
                 }
             }
         }
@@ -262,13 +272,11 @@ Tabledata 7343 = rmid;
         GLEntry: Record "G/L Entry";
         RetentionPolicies: Record "Retention Policy Setup";
     begin
-        Error('Remove this code line before using the report');
-
         if not GLEntry.WritePermission() then
             Error(WrongLicense);
 
-        if not RetentionPolicies.IsEmpty then
-            Error(RetentionPoliciesErr);
+        // if not RetentionPolicies.IsEmpty() then
+        //     Error(RetentionPoliciesErr);
     end;
 
     trigger OnPostReport()
@@ -278,6 +286,10 @@ Tabledata 7343 = rmid;
                 Message(Gtxt003);
             end;
         end;
+        if MaxEntriesToDelete = 0 then
+            Message('Entries were only deleted until a maximum of %1 entries were deleted. Please adjust this number and run the report again to delete more entries.', GlobalMaxEntriesToDelete)
+        else
+            Message('All selected entries were deleted. based on the selected filtering');
     end;
 
     trigger OnPreReport()
@@ -287,6 +299,7 @@ Tabledata 7343 = rmid;
         if not Confirm(Gtxt001, false) then
             exit;
 
+        MaxEntriesToDelete := GlobalMaxEntriesToDelete;
         Window.Open(DialogText);
         Clear(StatusCounter);
 
@@ -856,6 +869,9 @@ Tabledata 7343 = rmid;
         Gtxt003: label 'No. Series have been reset to inital values.\Please review Last No. Used for non-deleted records';
         WrongLicense: label 'You need to run this process using a Developer License.';
         RetentionPoliciesErr: Label 'You need to remove all Retention Policies before running a report.';
+        EntriesCountBeforeCommit: Integer;
+        MaxEntriesToDelete: Integer;
+        GlobalMaxEntriesToDelete: Integer;
 
     procedure ResetNoSeries(PcodSeriesCode: Code[20]; PcodLastUsed: Code[20])
     begin
@@ -877,10 +893,14 @@ Tabledata 7343 = rmid;
             exit;
 
         RecRef.Open(TableNo);
+        if RecRef.IsEmpty() then
+            exit;
         RecRef.DeleteAll(false);
     end;
 
     procedure Delete_Customers()
+    var
+        DeleteCounter: Integer;
     begin
         if GbooAllNonPVS then
             exit;
@@ -893,17 +913,30 @@ Tabledata 7343 = rmid;
           r7004."Unit of Measure Code", r7004."Minimum Quantity");
         if r18.FindSet() then
             repeat
+                if MaxEntriesToDelete = 0 then
+                    exit;
                 r7002.SetRange(r7002."Sales Type", r7002."sales type"::Customer);
                 r7002.SetRange(r7002."Sales Code", r18."No.");
                 r7002.DeleteAll();
                 r7004.SetRange(r7004."Sales Type", r7004."sales type"::Customer);
                 r7004.SetRange(r7004."Sales Code", r18."No.");
                 r7004.DeleteAll();
-                r18.DeleteAll();
+                r18.Delete();
+                if EntriesCountBeforeCommit <= 0 then
+                    continue;
+
+                DeleteCounter += 1;
+                MaxEntriesToDelete -= 1;
+                if EntriesCountBeforeCommit = DeleteCounter then begin
+                    Commit();
+                    DeleteCounter := 0;
+                end;
             until r18.Next() = 0;
     end;
 
     procedure Delete_Vendors()
+    var
+        DeleteCounter: Integer;
     begin
         if GbooAllNonPVS then
             exit;
@@ -916,15 +949,28 @@ Tabledata 7343 = rmid;
           r7014."Unit of Measure Code", r7014."Minimum Quantity");
         if r23.FindSet() then
             repeat
+                if MaxEntriesToDelete = 0 then
+                    exit;
                 r7012.SetRange(r7012."Vendor No.", r23."No.");
                 r7012.DeleteAll();
                 r7014.SetRange(r7014."Vendor No.", r23."No.");
                 r7014.DeleteAll();
                 r23.Delete();
+                if EntriesCountBeforeCommit <= 0 then
+                    continue;
+
+                DeleteCounter += 1;
+                MaxEntriesToDelete -= 1;
+                if EntriesCountBeforeCommit = DeleteCounter then begin
+                    Commit();
+                    DeleteCounter := 0;
+                end;
             until r23.Next() = 0;
     end;
 
     procedure Delete_Items()
+    var
+        DeleteCounter: Integer;
     begin
         if GbooAllNonPVS then
             exit;
@@ -957,6 +1003,8 @@ Tabledata 7343 = rmid;
             r6010313.SetRange(r6010313."Item No.", r27."No.");
 
             if (r6010322.IsEmpty()) and (r6010316.IsEmpty()) and (r6010313.IsEmpty()) then begin
+                if MaxEntriesToDelete = 0 then
+                    exit;
                 r7002.SetRange(r7002."Item No.", r27."No.");
                 r7002.DeleteAll();
                 r7004.SetRange(r7004.Type, r7004.Type::Item);
@@ -967,12 +1015,23 @@ Tabledata 7343 = rmid;
                 r7014.DeleteAll();
                 r5404.SetRange(r5404."Item No.", r27."No.");
                 r5404.DeleteAll();
-                r27.Delete(true);
+                r27.Delete();
+                if EntriesCountBeforeCommit <= 0 then
+                    continue;
+
+                DeleteCounter += 1;
+                MaxEntriesToDelete -= 1;
+                if EntriesCountBeforeCommit = DeleteCounter then begin
+                    Commit();
+                    DeleteCounter := 0;
+                end;
             end;
         until r27.Next() = 0;
     end;
 
     procedure Delete_All_Cases_Not_Templates()
+    var
+        DeleteCounter: Integer;
     begin
         // Delete Cases - but leave all Templates
         // Set filters if needed
@@ -991,6 +1050,8 @@ Tabledata 7343 = rmid;
 
                 // 001
                 if not isTemplateCase(r6010312.ID) then begin
+                    if MaxEntriesToDelete = 0 then
+                        exit;
                     // r6010313.SETRANGE(ID,r6010312.ID);
                     // r6010313.SETRANGE(Template,TRUE);
                     // IF NOT r6010313.FindSet() THEN BEGIN
@@ -1051,7 +1112,15 @@ Tabledata 7343 = rmid;
                     r6010317.SetRange(r6010317.ID, r6010312.ID);
                     r6010317.DeleteAll();
                     r6010312.Delete();
+                    if EntriesCountBeforeCommit <= 0 then
+                        continue;
 
+                    DeleteCounter += 1;
+                    MaxEntriesToDelete -= 1;
+                    if EntriesCountBeforeCommit = DeleteCounter then begin
+                        Commit();
+                        DeleteCounter := 0;
+                    end;
                 end;
             until r6010312.Next() = 0;
         end;

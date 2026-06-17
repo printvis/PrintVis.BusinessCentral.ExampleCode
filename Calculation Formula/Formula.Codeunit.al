@@ -661,7 +661,7 @@ Codeunit 69005 "PTE Example Formula"
         JobCalculationDetailTemp.SetRange("Line Type", JobCalculationDetailTemp."line type"::Normal);
         if JobCalculationDetailTemp.FindSet() then
             repeat
-                case JobCalculationDetail."Formula Class" of
+                case JobCalculationDetailTemp."Formula Class" of
                     'CORE_OD':
                         CoreOD += JobCalculationDetailTemp.Quantity;
                     'ROLL_OD':
